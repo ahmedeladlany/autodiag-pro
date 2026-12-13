@@ -1,0 +1,27 @@
+{
+  "name": "autodiag-pro",
+  "version": "1.0.0",
+  "description": "AutoDiag Pro — native iOS/Android app (Capacitor wrapper around the AutoDiag Pro web app) with native Bluetooth BLE for ELM327 adapters.",
+  "main": "index.js",
+  "scripts": {
+    "test": "node test/native-bridge.test.js",
+    "sync": "npx cap sync",
+    "sync:ios": "npx cap sync ios",
+    "open:ios": "npx cap open ios",
+    "build": "npx cap sync ios"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@capacitor-community/bluetooth-le": "^7.3.2",
+    "@capacitor/app": "^7.1.2",
+    "@capacitor/cli": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/ios": "^7.6.11"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0",
+    "typescript": "^5.9.3"
+  }
+}
