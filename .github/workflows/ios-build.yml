@@ -152,10 +152,16 @@ jobs:
           xcodebuild -list -workspace ios/App/App.xcworkspace
 
       - name: Build unsigned .app
-        # NOTE: -target App (not -scheme App) — this project has no
-        # shared .xcscheme file committed (Capacitor auto-creates the
-        # "App" scheme on first Xcode open), so -scheme would fail on
-        # a fresh checkout. -target works without a scheme.
+        # -scheme App (NOT -target): xcodebuild forbids -target with
+        # a workspace ("You cannot specify targets with a workspace")
+        # and requires -scheme when -destination is given. The "App"
+        # scheme is a COMMITTED shared scheme now:
+        # ios/App/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme
+        # (Capacitor only auto-creates it in xcuserdata on first
+        # Xcode open, which is never committed — that is why run #10
+        # failed with "If you specify a workspace then you must
+        # also specify a scheme"). Release build: the shipped .ipa
+        # is the release binary, not a debug one.
         # The workspace MUST be used (not App.xcodeproj directly):
         # the Capacitor pods are linked through the workspace, and
         # building the bare project fails with "No such module
@@ -163,8 +169,8 @@ jobs:
         run: |
           xcodebuild \
             -workspace ios/App/App.xcworkspace \
-            -target App \
-            -configuration Debug \
+            -scheme App \
+            -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
@@ -174,7 +180,7 @@ jobs:
 
       - name: Package unsigned .ipa
         run: |
-          APP_PATH="build/DerivedData/Build/Products/Debug-iphoneos/App.app"
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/App.app"
           if [ ! -d "$APP_PATH" ]; then
             echo "ERROR: App.app not found at $APP_PATH"
             find build/DerivedData -name '*.app' -maxdepth 6 || true
@@ -197,7 +203,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: AutoDiagPro-unsigned-app
-          path: build/DerivedData/Build/Products/Debug-iphoneos/App.app
+          path: build/DerivedData/Build/Products/Release-iphoneos/App.app
           retention-days: 7
 
   # Fallback: only runs if the Intel job did not succeed (e.g. Intel
@@ -257,11 +263,25 @@ jobs:
           xcodebuild -list -workspace ios/App/App.xcworkspace
 
       - name: Build unsigned .app
+        # -scheme App (NOT -target): xcodebuild forbids -target with
+        # a workspace ("You cannot specify targets with a workspace")
+        # and requires -scheme when -destination is given. The "App"
+        # scheme is a COMMITTED shared scheme now:
+        # ios/App/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme
+        # (Capacitor only auto-creates it in xcuserdata on first
+        # Xcode open, which is never committed — that is why run #10
+        # failed with "If you specify a workspace then you must
+        # also specify a scheme"). Release build: the shipped .ipa
+        # is the release binary, not a debug one.
+        # The workspace MUST be used (not App.xcodeproj directly):
+        # the Capacitor pods are linked through the workspace, and
+        # building the bare project fails with "No such module
+        # 'Capacitor'".
         run: |
           xcodebuild \
             -workspace ios/App/App.xcworkspace \
-            -target App \
-            -configuration Debug \
+            -scheme App \
+            -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
@@ -271,7 +291,7 @@ jobs:
 
       - name: Package unsigned .ipa
         run: |
-          APP_PATH="build/DerivedData/Build/Products/Debug-iphoneos/App.app"
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/App.app"
           if [ ! -d "$APP_PATH" ]; then
             echo "ERROR: App.app not found at $APP_PATH"
             find build/DerivedData -name '*.app' -maxdepth 6 || true
@@ -294,5 +314,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: AutoDiagPro-unsigned-app
-          path: build/DerivedData/Build/Products/Debug-iphoneos/App.app
+          path: build/DerivedData/Build/Products/Release-iphoneos/App.app
           retention-days: 7
