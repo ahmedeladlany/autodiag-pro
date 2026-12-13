@@ -18,15 +18,38 @@
 #   The contents of app/ must be the REPO ROOT (package.json,
 #   capacitor.config.ts, ios/, www/ at the top level), NOT inside
 #   an app/ subfolder. See FREE-BUILD.md step 1.
+#   NOTE: if ios/ is not in the repo yet, the "Add iOS platform
+#   if missing" step below creates it with `npx cap add ios`.
 #
 # Cost: GitHub Actions free tier = 2,000 minutes/month. macOS minutes
 # count 10x, so one ~10-15 min build uses ~100-150 free minutes.
 # A public repo (or a private repo inside the free tier) stays free
 # for a few builds a month.
 #
-# Runner: macos-15 (Xcode 16.x — known-good for Capacitor 7).
-# macos-26 exists in newer GitHub docs but is not yet in actionlint's
-# label list, so macos-15 is the safe pinned choice.
+# RUNNER — why Intel, not arm64 (updated 2026-12-13):
+#   Since early Nov 2026 GitHub's macOS ARM64 runners are capacity-
+#   constrained: jobs queue ~15 min then get CANCELLED with
+#   "The job was not acquired by Runner of type hosted even after
+#   multiple attempts" + "Due to capacity constraints, jobs targeting
+#   macOS arm64 runners may experience longer queue times."
+#   That killed both attempts on macos-15 (arm64) on 2026-12-13.
+#   The Intel runners (macos-15-intel / macos-26-intel) are a
+#   SEPARATE pool, not covered by the arm64 notice, so the primary
+#   job runs there. Building for iPhone (arm64 device) from an
+#   Intel Mac works fine — xcodebuild cross-compiles; we only build
+#   (-sdk iphoneos, generic/platform=iOS), never run a simulator.
+#   DO NOT switch back to macos-14: it was RETIRED on 2026-11-02
+#   and a workflow naming it hard-fails. macos-13 retired 2025-12-04.
+#   The fallback job (macos-26, arm64) runs ONLY if the Intel job
+#   did not succeed, so a bad day on one pool does not block the build.
+#
+# RETRY-FRIENDLY:
+#   - concurrency cancel-in-progress: a new push/re-run cancels an
+#     older queued run so stale runs stop competing for runners.
+#   - If a run is cancelled for capacity, just re-run it
+#     (Actions > run > Re-run jobs); up to 50 re-runs per run.
+#   - `npm install` (not `npm ci`) because package-lock.json is not
+#     committed in the repo yet; `npm ci` fails without it.
 
 name: Build iOS app (unsigned, free)
 
@@ -38,10 +61,124 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-ios:
-    name: Build unsigned iOS app
-    runs-on: macos-15
+  build-ios-intel:
+    name: Build unsigned iOS app (Intel runner)
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Select newest Xcode 16 if present
+        # The Intel image ships Xcode 16.x; Capacitor 7 needs Xcode 16+.
+        # Keep the default if no Xcode 16 is installed (do not fail here).
+        run: |
+          LATEST16=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$LATEST16" ]; then
+            echo "Selecting $LATEST16"
+            sudo xcode-select -s "$LATEST16"
+          else
+            echo "No Xcode 16 found, keeping default:"
+            ls -d /Applications/Xcode*.app 2>/dev/null || true
+          fi
+          xcodebuild -version
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          # No npm cache: package-lock.json is not committed in the
+          # repo yet, and setup-node's npm cache requires it.
+
+      - name: Check CocoaPods is available
+        run: |
+          if ! command -v pod >/dev/null 2>&1; then
+            sudo gem install cocoapods --no-document
+          fi
+          pod --version
+
+      - name: Install JS dependencies
+        # npm ci would fail here: no package-lock.json in the repo.
+        run: npm install
+
+      - name: Add iOS platform if missing
+        # The ios/ Xcode project is not in the repo yet; `cap sync`
+        # alone fails without it. `cap add ios` creates it from
+        # capacitor.config.ts, then sync copies www/ in and runs
+        # `pod install`.
+        run: |
+          if [ ! -d ios ]; then
+            echo "ios/ missing — creating it with cap add ios"
+            npx cap add ios
+          fi
+
+      - name: Sync Capacitor iOS project
+        # Copies www/ into the Xcode project and runs `pod install`.
+        run: npx cap sync ios
+
+      - name: Build unsigned .app
+        # NOTE: -target App (not -scheme App) — this project has no
+        # shared .xcscheme file committed (Capacitor auto-creates the
+        # "App" scheme on first Xcode open), so -scheme would fail on
+        # a fresh checkout. -target works without a scheme.
+        run: |
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -target App \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Package unsigned .ipa
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Debug-iphoneos/App.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: App.app not found at $APP_PATH"
+            find build/DerivedData -name '*.app' -maxdepth 6 || true
+            exit 1
+          fi
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r -y AutoDiagPro-unsigned.ipa Payload
+          rm -rf Payload
+          ls -lh AutoDiagPro-unsigned.ipa "$APP_PATH"
+
+      - name: Upload unsigned .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoDiagPro-unsigned-ipa
+          path: AutoDiagPro-unsigned.ipa
+          retention-days: 7
+
+      - name: Upload unsigned .app
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoDiagPro-unsigned-app
+          path: build/DerivedData/Build/Products/Debug-iphoneos/App.app
+          retention-days: 7
+
+  # Fallback: only runs if the Intel job did not succeed (e.g. Intel
+  # pool also full, or an Intel-image problem). arm64 macos-26 is the
+  # current `macos-latest` image, so it stays supported.
+  build-ios-arm64-fallback:
+    name: Build unsigned iOS app (arm64 fallback)
+    needs: build-ios-intel
+    if: always() && needs.build-ios-intel.result != 'success'
+    runs-on: macos-26
+    timeout-minutes: 60
 
     steps:
       - name: Check out code
@@ -54,7 +191,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: npm
 
       - name: Check CocoaPods is available
         run: |
@@ -64,17 +200,18 @@ jobs:
           pod --version
 
       - name: Install JS dependencies
-        run: npm ci
+        run: npm install
+
+      - name: Add iOS platform if missing
+        run: |
+          if [ ! -d ios ]; then
+            npx cap add ios
+          fi
 
       - name: Sync Capacitor iOS project
-        # Copies www/ into the Xcode project and runs `pod install`.
         run: npx cap sync ios
 
       - name: Build unsigned .app
-        # NOTE: -target App (not -scheme App) — this project has no
-        # shared .xcscheme file committed (Capacitor auto-creates the
-        # "App" scheme on first Xcode open), so -scheme would fail on
-        # a fresh checkout. -target works without a scheme.
         run: |
           xcodebuild \
             -workspace ios/App/App.xcworkspace \
