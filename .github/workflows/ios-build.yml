@@ -18,8 +18,15 @@
 #   The contents of app/ must be the REPO ROOT (package.json,
 #   capacitor.config.ts, ios/, www/ at the top level), NOT inside
 #   an app/ subfolder. See FREE-BUILD.md step 1.
-#   NOTE: if ios/ is not in the repo yet, the "Add iOS platform
-#   if missing" step below creates it with `npx cap add ios`.
+#   The COMMITTED ios/ Xcode project is used as-is (ios/App/
+#   App.xcodeproj + App.xcworkspace with contents.xcworkspacedata).
+#   It is NOT generated on the runner by `cap add ios` any more:
+#   the 2026-12-13 run #2 failed because the runner-generated
+#   project could not be read by xcodebuild ("The project cannot
+#   be opened because the project file cannot be parsed", exit 64),
+#   so the known-good local project is committed instead. The
+#   "Add iOS platform if missing" step below is only a safety net
+#   for a checkout that somehow lacks ios/.
 #
 # Cost: GitHub Actions free tier = 2,000 minutes/month. macOS minutes
 # count 10x, so one ~10-15 min build uses ~100-150 free minutes.
@@ -48,8 +55,8 @@
 #     older queued run so stale runs stop competing for runners.
 #   - If a run is cancelled for capacity, just re-run it
 #     (Actions > run > Re-run jobs); up to 50 re-runs per run.
-#   - `npm install` (not `npm ci`) because package-lock.json is not
-#     committed in the repo yet; `npm ci` fails without it.
+#   - `npm ci` (package-lock.json IS committed in the repo) for a
+#     reproducible install; setup-node npm cache enabled.
 
 name: Build iOS app (unsigned, free)
 
@@ -92,12 +99,11 @@ jobs:
           fi
           xcodebuild -version
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          # No npm cache: package-lock.json is not committed in the
-          # repo yet, and setup-node's npm cache requires it.
+          node-version: '22'
+          cache: 'npm'
 
       - name: Check CocoaPods is available
         run: |
@@ -107,14 +113,12 @@ jobs:
           pod --version
 
       - name: Install JS dependencies
-        # npm ci would fail here: no package-lock.json in the repo.
-        run: npm install
+        run: npm ci
 
       - name: Add iOS platform if missing
-        # The ios/ Xcode project is not in the repo yet; `cap sync`
-        # alone fails without it. `cap add ios` creates it from
-        # capacitor.config.ts, then sync copies www/ in and runs
-        # `pod install`.
+        # Safety net only: ios/ is committed in the repo, so this
+        # normally does nothing. If ios/ is absent, `cap add ios`
+        # creates it from capacitor.config.ts.
         run: |
           if [ ! -d ios ]; then
             echo "ios/ missing — creating it with cap add ios"
@@ -125,11 +129,37 @@ jobs:
         # Copies www/ into the Xcode project and runs `pod install`.
         run: npx cap sync ios
 
+      - name: Install CocoaPods explicitly
+        # `cap sync` already runs `pod install`, but run it explicitly
+        # here so a pods failure shows up in its own log section
+        # instead of surfacing later as a cryptic xcodebuild error.
+        # Idempotent: a second run is a fast no-op if nothing changed.
+        run: |
+          cd ios/App
+          pod install
+
+      - name: Verify Xcode workspace
+        # Fail fast with a readable error if the workspace is broken,
+        # instead of failing inside the build. `pod install` creates
+        # App.xcworkspace/contents.xcworkspacedata (also committed);
+        # `xcodebuild -list` proves Xcode can actually open it.
+        run: |
+          test -f ios/App/App.xcodeproj/project.pbxproj || { echo "ERROR: App.xcodeproj/project.pbxproj missing"; exit 1; }
+          test -f ios/App/App.xcworkspace/contents.xcworkspacedata || { echo "ERROR: App.xcworkspace/contents.xcworkspacedata missing (pod install did not create it)"; exit 1; }
+          echo "--- workspace contents ---"
+          cat ios/App/App.xcworkspace/contents.xcworkspacedata
+          echo "--- xcodebuild -list ---"
+          xcodebuild -list -workspace ios/App/App.xcworkspace
+
       - name: Build unsigned .app
         # NOTE: -target App (not -scheme App) — this project has no
         # shared .xcscheme file committed (Capacitor auto-creates the
         # "App" scheme on first Xcode open), so -scheme would fail on
         # a fresh checkout. -target works without a scheme.
+        # The workspace MUST be used (not App.xcodeproj directly):
+        # the Capacitor pods are linked through the workspace, and
+        # building the bare project fails with "No such module
+        # 'Capacitor'".
         run: |
           xcodebuild \
             -workspace ios/App/App.xcworkspace \
@@ -187,10 +217,11 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
+          cache: 'npm'
 
       - name: Check CocoaPods is available
         run: |
@@ -200,7 +231,7 @@ jobs:
           pod --version
 
       - name: Install JS dependencies
-        run: npm install
+        run: npm ci
 
       - name: Add iOS platform if missing
         run: |
@@ -210,6 +241,20 @@ jobs:
 
       - name: Sync Capacitor iOS project
         run: npx cap sync ios
+
+      - name: Install CocoaPods explicitly
+        run: |
+          cd ios/App
+          pod install
+
+      - name: Verify Xcode workspace
+        run: |
+          test -f ios/App/App.xcodeproj/project.pbxproj || { echo "ERROR: App.xcodeproj/project.pbxproj missing"; exit 1; }
+          test -f ios/App/App.xcworkspace/contents.xcworkspacedata || { echo "ERROR: App.xcworkspace/contents.xcworkspacedata missing (pod install did not create it)"; exit 1; }
+          echo "--- workspace contents ---"
+          cat ios/App/App.xcworkspace/contents.xcworkspacedata
+          echo "--- xcodebuild -list ---"
+          xcodebuild -list -workspace ios/App/App.xcworkspace
 
       - name: Build unsigned .app
         run: |
