@@ -1,0 +1,116 @@
+# Build iOS app (unsigned) — free, no Mac needed
+#
+# What this does:
+#   Builds the Capacitor iOS project on GitHub's free macOS runners and
+#   produces an UNSIGNED .ipa + .app as downloadable artifacts.
+#   No Mac, no Xcode, and no paid Apple Developer account are needed
+#   for the BUILD itself.
+#
+# What it does NOT do:
+#   An unsigned .ipa cannot be installed on an iPhone by tapping it.
+#   It must be re-signed on the phone with a FREE Apple ID using
+#   AltStore (or Sideloadly) — see FREE-BUILD.md. That free
+#   certificate lasts 7 days and must be refreshed; TestFlight and
+#   the App Store are impossible without the paid ($99/year)
+#   Apple Developer Program.
+#
+# Repo layout this workflow expects:
+#   The contents of app/ must be the REPO ROOT (package.json,
+#   capacitor.config.ts, ios/, www/ at the top level), NOT inside
+#   an app/ subfolder. See FREE-BUILD.md step 1.
+#
+# Cost: GitHub Actions free tier = 2,000 minutes/month. macOS minutes
+# count 10x, so one ~10-15 min build uses ~100-150 free minutes.
+# A public repo (or a private repo inside the free tier) stays free
+# for a few builds a month.
+#
+# Runner: macos-15 (Xcode 16.x — known-good for Capacitor 7).
+# macos-26 exists in newer GitHub docs but is not yet in actionlint's
+# label list, so macos-15 is the safe pinned choice.
+
+name: Build iOS app (unsigned, free)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    name: Build unsigned iOS app
+    runs-on: macos-15
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Check CocoaPods is available
+        run: |
+          if ! command -v pod >/dev/null 2>&1; then
+            sudo gem install cocoapods --no-document
+          fi
+          pod --version
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Sync Capacitor iOS project
+        # Copies www/ into the Xcode project and runs `pod install`.
+        run: npx cap sync ios
+
+      - name: Build unsigned .app
+        # NOTE: -target App (not -scheme App) — this project has no
+        # shared .xcscheme file committed (Capacitor auto-creates the
+        # "App" scheme on first Xcode open), so -scheme would fail on
+        # a fresh checkout. -target works without a scheme.
+        run: |
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -target App \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Package unsigned .ipa
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Debug-iphoneos/App.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: App.app not found at $APP_PATH"
+            find build/DerivedData -name '*.app' -maxdepth 6 || true
+            exit 1
+          fi
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r -y AutoDiagPro-unsigned.ipa Payload
+          rm -rf Payload
+          ls -lh AutoDiagPro-unsigned.ipa "$APP_PATH"
+
+      - name: Upload unsigned .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoDiagPro-unsigned-ipa
+          path: AutoDiagPro-unsigned.ipa
+          retention-days: 7
+
+      - name: Upload unsigned .app
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoDiagPro-unsigned-app
+          path: build/DerivedData/Build/Products/Debug-iphoneos/App.app
+          retention-days: 7
